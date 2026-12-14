@@ -1,0 +1,75 @@
+name: Close Backstage workspace Dependabot noise
+
+on:
+  schedule:
+    # Daily at 06:00 UTC
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  # GITHUB_TOKEN can list Dependabot alerts (read-only); dismiss needs a separate secret.
+  vulnerability-alerts: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2
+        with:
+          egress-policy: audit
+
+      - name: Close matching Dependabot PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          comment='Closing: workspaces/backstage-* lockfiles are intentional test fixtures. Dependabot updates for these paths are not wanted.'
+
+          # Search API paginates; gh pr list --limit alone can miss PRs past the cap.
+          gh api --paginate \
+            -H "Accept: application/vnd.github+json" \
+            "/search/issues?q=repo:${GH_REPO}+is:pr+is:open+author:app/dependabot&per_page=100" \
+            --jq '.items[] | select(.title | contains("/workspaces/backstage-")) | [.number, .title] | @tsv' \
+            | while IFS=$'\t' read -r number title; do
+                echo "Closing PR #${number}: ${title}"
+                gh pr close -R "$GH_REPO" "$number" --comment "$comment"
+              done
+
+      - name: Dismiss matching Dependabot alerts
+        env:
+          # GITHUB_TOKEN cannot dismiss Dependabot alerts (vulnerability-alerts is read-only).
+          # Create a fine-grained PAT or GitHub App token with Dependabot alerts: write
+          # and store it as repository secret DEPENDABOT_ALERTS_WRITE_TOKEN.
+          GH_TOKEN: ${{ secrets.DEPENDABOT_ALERTS_WRITE_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::Missing secret DEPENDABOT_ALERTS_WRITE_TOKEN (needs Dependabot alerts: write). PR cleanup may have succeeded; alert dismiss cannot run with GITHUB_TOKEN."
+            exit 1
+          fi
+
+          dismissed_comment='workspaces/backstage-* yarn.lock files are intentional test fixtures kept on older versions; this alert is a tolerable risk.'
+
+          gh api --paginate \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/${GH_REPO}/dependabot/alerts?state=open&per_page=100" \
+            --jq '.[] | [.number, .dependency.manifest_path] | @tsv' \
+            | while IFS=$'\t' read -r number manifest_path; do
+                if [[ "$manifest_path" =~ ^workspaces/backstage-[^/]+/yarn\.lock$ ]]; then
+                  echo "Dismissing alert #${number} (${manifest_path})"
+                  gh api --method PATCH \
+                    -H "Accept: application/vnd.github+json" \
+                    "/repos/${GH_REPO}/dependabot/alerts/${number}" \
+                    -f state=dismissed \
+                    -f dismissed_reason=tolerable_risk \
+                    -f dismissed_comment="$dismissed_comment" \
+                    > /dev/null
+                fi
+              done
