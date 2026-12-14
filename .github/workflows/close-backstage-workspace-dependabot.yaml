@@ -51,8 +51,8 @@ jobs:
           set -euo pipefail
 
           if [ -z "${GH_TOKEN:-}" ]; then
-            echo "::error::Missing secret DEPENDABOT_ALERTS_WRITE_TOKEN (needs Dependabot alerts: write). PR cleanup may have succeeded; alert dismiss cannot run with GITHUB_TOKEN."
-            exit 1
+            echo "::notice::Skipping alert dismiss: secret DEPENDABOT_ALERTS_WRITE_TOKEN is not set (needs Dependabot alerts: write)."
+            exit 0
           fi
 
           dismissed_comment='workspaces/backstage-* yarn.lock files are intentional test fixtures kept on older versions; this alert is a tolerable risk.'
